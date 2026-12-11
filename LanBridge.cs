@@ -145,7 +145,7 @@ sealed partial class BridgeForm : Form {
     readonly HashSet<int> physicalKeys=new HashSet<int>();
     public BridgeForm(bool background=false,bool testMode=false) {
         this.testMode=testMode;
-        Text="邻屏 2.4 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
+        Text="邻屏 2.5 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
         Font=new Font("Microsoft YaHei UI",10); BackColor=Color.FromArgb(246,248,251); Padding=new Padding(22);
         var title=new Label { Text="邻屏  LanBridge",Font=new Font(Font.FontFamily,20,FontStyle.Bold),Location=new Point(24,18),AutoSize=true }; Controls.Add(title);
         AddLabel("一套鼠标键盘，在两台 Windows 之间移动。",24,61,600);
@@ -173,7 +173,7 @@ sealed partial class BridgeForm : Form {
     }
     void AddLabel(string text,int x,int y,int width) { Controls.Add(new Label { Text=text,Location=new Point(x,y),Size=new Size(width,26) }); }
     void Place(Control c,int x,int y,int w) { c.Location=new Point(x,y); c.Size=new Size(w,31); Controls.Add(c); }
-    void RefreshRole() { bool main=role.SelectedIndex==0; target.Enabled=main; side.Enabled=main; addresses.Enabled=!main; status.Text=main?"先在另一台电脑启动接收端，再填 IP 和相同口令。":"生成口令，点击开始监听，再把 IP 和口令填入主控端。"; start.Text=main?"开始连接":"开始监听"; }
+    void RefreshRole() { bool main=role.SelectedIndex==0; target.Enabled=main; side.Enabled=main; addresses.Enabled=!main; status.Text=main?"先在另一台电脑启动接收端，再填 IP 和相同口令。":"生成口令，点击开始监听，再把 IP 和口令填入主控端。"; start.Text=main?"开始连接":"开始监听"; ApplySharingDisplay(); }
     void UI(Action a) { try { if(!IsDisposed&&IsHandleCreated) BeginInvoke(a); } catch(InvalidOperationException) {} }
     static byte[] Packet(char op,params int[] values) { using(var m=new MemoryStream()) using(var w=new BinaryWriter(m)) { w.Write((byte)op); foreach(int v in values) w.Write(v); return m.ToArray(); } }
     static int V(byte[] b,int index) { return BitConverter.ToInt32(b,1+index*4); }

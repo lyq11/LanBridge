@@ -35,6 +35,8 @@ sealed partial class BridgeForm {
     SecureWire dataWire; TcpListener dataListener; TcpClient dataPending; CancellationTokenSource dataCancel;
     TransferPipe transfer; string inbox;
     Action pendingClipboard; int clipboardRetries,clipboardSending; string clipboardMessage;
+    readonly SharingPolicy sharing=new SharingPolicy();
+    bool applyingSharing; bool ownClipboard=true,ownFiles=true;
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
 
     void InitializeFeatures(bool background) {
@@ -74,6 +76,8 @@ sealed partial class BridgeForm {
         menu.Items.Add("退出邻屏",null,(s,e)=> { exiting=true; Close(); }); tray.ContextMenuStrip=menu; tray.DoubleClick+=(s,e)=>RestoreWindow();
         Resize+=(s,e)=> { if(WindowState==FormWindowState.Minimized) HideToTray("minimize"); };
         Shown+=(s,e)=> { if(testMode) return; clipboardSequence=GetClipboardSequenceNumber(); if(background) BeginInvoke(new Action(()=>HideToTray("background"))); if(automatic.Checked&&!String.IsNullOrEmpty(secret.Text)) BeginInvoke(new Action(StartSession)); };
+        ownClipboard=syncClipboard.Checked; ownFiles=syncFiles.Checked;
+        syncClipboard.CheckedChanged+=(s,e)=>SharingChanged(); syncFiles.CheckedChanged+=(s,e)=>SharingChanged();
         loading=false;
     }
     void FeatureControl(Control c,int x,int y,int width) { c.Location=new Point(x,y); c.Size=new Size(width,30); Controls.Add(c); }
@@ -113,12 +117,12 @@ sealed partial class BridgeForm {
     }
     void SaveOptions() {
         if(testMode) return;
-        var o=new Options { Role=role.SelectedIndex,Side=side.SelectedIndex,Target=target.Text.Trim(),Listen=addresses.Text,Clipboard=syncClipboard.Checked,Files=syncFiles.Checked,Automatic=automatic.Checked };
+        var o=new Options { Role=role.SelectedIndex,Side=side.SelectedIndex,Target=target.Text.Trim(),Listen=addresses.Text,Clipboard=ownClipboard,Files=ownFiles,Automatic=automatic.Checked };
         o.Protect(secret.Text.Trim()); o.Save();
     }
     void RetryConnection() { if(!exiting&&!running&&retryAt!=0&&DateTime.UtcNow.Ticks>=retryAt) { retryAt=0; if(automatic.Checked) StartSession(); } }
-    bool CanTransfer() { if(transfer!=null&&syncFiles.Checked) return true; transferStatus.Text=syncFiles.Checked?"请先连接，等待文件通道就绪。":"请先勾选文件共享。"; return false; }
-    void QueueFiles(string[] paths) { TransferPipe pipe=transfer; if(pipe==null) return; Task.Run(()=>RunTransfer(pipe,()=>pipe.SendFiles(paths))); }
+    bool CanTransfer() { if(transfer!=null&&sharing.Files) return true; transferStatus.Text=sharing.Files?"请先连接，等待文件通道就绪。":"文件共享由主控端设置，请在主控端开启。"; return false; }
+    void QueueFiles(string[] paths) { TransferPipe pipe=transfer; if(pipe==null||!sharing.Files) return; Task.Run(()=>RunTransfer(pipe,()=> { if(sharing.Files) pipe.SendFiles(paths); })); }
     void QueueClipboard(TransferPipe pipe,Action action) { Interlocked.Exchange(ref clipboardSending,1); Task.Run(()=> { try { RunTransfer(pipe,action); } finally { Interlocked.Exchange(ref clipboardSending,0); } }); }
     void RunTransfer(TransferPipe pipe,Action action) {
         try { action(); } catch(OperationCanceledException) {} catch(Exception e) { UI(()=> { if(transfer==pipe) { transferStatus.Text="传输失败："+e.Message; StopSession("文件传输中断，已释放输入控制。",true); } }); }
@@ -145,18 +149,39 @@ sealed partial class BridgeForm {
                     TransferPipe pipe=null;
                     pipe=new TransferPipe(inbox,(b,t)=>ready.SendBulk(b,t),(type,value)=>UI(()=> { if(transfer==pipe) { try { ReceiveAsset(type,value); } catch(Exception ex) { transferStatus.Text="接收内容无效："+ex.Message; } } }),message=>UI(()=> { if(transfer==pipe) transferStatus.Text=message; }));
                     transfer=pipe;
-                    ready.Message=b=> { if((b[0]=='Q'||b[0]=='H')&&!AllowIncoming(b)) throw new IOException("本机未开启相应共享。"); pipe.Receive(b); };
+                    ready.Message=b=> {
+                        if(b.Length>0&&b[0]=='S') {
+                            sharing.Accept(b,main);
+                            UI(()=> { if(dataWire==ready) { ApplySharingDisplay(); clipboardSequence=GetClipboardSequenceNumber(); } });
+                            return;
+                        }
+                        pipe.Receive(b);
+                    };
                     ready.Ended=message=>UI(()=> { if(dataWire==ready) StopSession("文件通道断开："+message,true); });
-                    ready.Start(); clipboardSequence=GetClipboardSequenceNumber(); transferStatus.Text="剪贴板 / 文件通道已就绪，接收目录："+inbox;
+                    sharing.Reset(); if(main) ready.Send(sharing.Publish(ownClipboard,ownFiles));
+                    ready.Start(); ApplySharingDisplay(); clipboardSequence=GetClipboardSequenceNumber(); transferStatus.Text="剪贴板 / 文件通道已就绪，接收目录："+inbox;
                     // Send the current clipboard once so pre-connection copies can be pasted remotely.
                     clipboardSequence=unchecked(clipboardSequence-1);
                 });
             } catch(Exception e) { if(channel!=null) channel.Dispose(); else if(tcp!=null) tcp.Close(); UI(()=> { if(epoch==generation) StopSession("文件通道失败："+e.GetBaseException().Message,true); }); }
         });
     }
-    volatile bool permitClipboard=true,permitFiles=true;
-    bool AllowIncoming(byte[] b) { return b[0]!='Q'||b.Length==2&&(b[1]==3?permitFiles:permitClipboard); }
+    void SharingChanged() {
+        if(loading||applyingSharing||role.SelectedIndex!=0) return;
+        ownClipboard=syncClipboard.Checked; ownFiles=syncFiles.Checked;
+        if(dataWire!=null) dataWire.Send(sharing.Publish(ownClipboard,ownFiles));
+        if(!ownClipboard&&!ownFiles) pendingClipboard=null;
+        clipboardSequence=GetClipboardSequenceNumber();
+    }
+    void ApplySharingDisplay() {
+        bool main=role.SelectedIndex==0;
+        applyingSharing=true;
+        try { syncClipboard.Enabled=syncFiles.Enabled=main; syncClipboard.Checked=main?ownClipboard:sharing.Clipboard; syncFiles.Checked=main?ownFiles:sharing.Files; }
+        finally { applyingSharing=false; }
+        if(sharingNote!=null) sharingNote.Text=main?"这些设置同时应用于两台电脑，修改后立即生效。":sharing.Ready?"由主控端统一设置；这里显示当前生效状态。":"由主控端统一设置，连接后自动同步。";
+    }
     void StopDataChannel() {
+        sharing.Reset();
         if(dataCancel!=null) { dataCancel.Cancel(); dataCancel=null; }
         if(dataListener!=null) { dataListener.Stop(); dataListener=null; }
         lock(networkGate) { if(dataPending!=null) { dataPending.Close(); dataPending=null; } }
@@ -165,36 +190,35 @@ sealed partial class BridgeForm {
         pendingClipboard=null;
     }
     void PollClipboard() {
-        permitClipboard=syncClipboard.Checked; permitFiles=syncFiles.Checked;
         if(pendingClipboard!=null) {
             try { pendingClipboard(); clipboardSequence=GetClipboardSequenceNumber(); pendingClipboard=null; transferStatus.Text=clipboardMessage; }
             catch(ExternalException) { if(++clipboardRetries>8) { pendingClipboard=null; transferStatus.Text="剪贴板被其他程序占用；文件仍保存在接收目录。"; } } catch(Exception e) { pendingClipboard=null; transferStatus.Text="剪贴板应用失败："+e.Message; }
             return;
         }
-        if(transfer==null||Volatile.Read(ref clipboardSending)!=0||(!syncClipboard.Checked&&!syncFiles.Checked)) return;
+        if(transfer==null||Volatile.Read(ref clipboardSending)!=0||(!sharing.Clipboard&&!sharing.Files)) return;
         uint sequence=GetClipboardSequenceNumber(); if(sequence==clipboardSequence) return;
         try {
             if(Clipboard.ContainsData("ExcludeClipboardContentFromMonitorProcessing")) { clipboardSequence=sequence; return; }
             TransferPipe pipe=transfer;
-            if(syncFiles.Checked&&Clipboard.ContainsFileDropList()) { var files=Clipboard.GetFileDropList().Cast<string>().ToArray(); clipboardSequence=sequence; QueueClipboard(pipe,()=>pipe.SendFiles(files)); }
-            else if(syncClipboard.Checked&&Clipboard.ContainsImage()) {
+            if(sharing.Files&&Clipboard.ContainsFileDropList()) { var files=Clipboard.GetFileDropList().Cast<string>().ToArray(); clipboardSequence=sequence; QueueClipboard(pipe,()=> { if(sharing.Files) pipe.SendFiles(files); }); }
+            else if(sharing.Clipboard&&Clipboard.ContainsImage()) {
                 Image image=Clipboard.GetImage(); if(image==null) return; if((long)image.Width*image.Height>25000000) { image.Dispose(); clipboardSequence=sequence; transferStatus.Text="图片超过 2500 万像素，未同步。"; return; }
-                clipboardSequence=sequence; QueueClipboard(pipe,()=> { using(image) using(var m=new MemoryStream()) { image.Save(m,ImageFormat.Png); pipe.SendMemory(2,m.ToArray()); } });
-            } else if(syncClipboard.Checked&&Clipboard.ContainsText(TextDataFormat.UnicodeText)) { byte[] text=Encoding.UTF8.GetBytes(Clipboard.GetText(TextDataFormat.UnicodeText)); clipboardSequence=sequence; QueueClipboard(pipe,()=>pipe.SendMemory(1,text)); }
+                clipboardSequence=sequence; QueueClipboard(pipe,()=> { using(image) using(var m=new MemoryStream()) { if(!sharing.Clipboard) return; image.Save(m,ImageFormat.Png); pipe.SendMemory(2,m.ToArray()); } });
+            } else if(sharing.Clipboard&&Clipboard.ContainsText(TextDataFormat.UnicodeText)) { byte[] text=Encoding.UTF8.GetBytes(Clipboard.GetText(TextDataFormat.UnicodeText)); clipboardSequence=sequence; QueueClipboard(pipe,()=> { if(sharing.Clipboard) pipe.SendMemory(1,text); }); }
             else clipboardSequence=sequence;
         } catch(ExternalException) {} catch(Exception e) { clipboardSequence=sequence; transferStatus.Text="无法读取剪贴板："+e.Message; }
     }
     void ReceiveAsset(byte type,object value) {
         if(type==3) {
-            if(!syncFiles.Checked) return; string[] paths=(string[])value;
+            if(!sharing.Files) return; string[] paths=(string[])value;
             clipboardMessage="文件接收完成，可在资源管理器粘贴；也可打开接收目录。";
-            pendingClipboard=()=> { var list=new StringCollection(); list.AddRange(paths); Clipboard.SetFileDropList(list); };
+            pendingClipboard=()=> { if(!sharing.Files) return; var list=new StringCollection(); list.AddRange(paths); Clipboard.SetFileDropList(list); };
         } else {
-            if(!syncClipboard.Checked) return; byte[] bytes=(byte[])value;
-            if(type==1) { string text=new UTF8Encoding(false,true).GetString(bytes); clipboardMessage="文本剪贴板已同步。"; pendingClipboard=()=> { if(text.Length==0) Clipboard.Clear(); else Clipboard.SetText(text,TextDataFormat.UnicodeText); }; }
+            if(!sharing.Clipboard) return; byte[] bytes=(byte[])value;
+            if(type==1) { string text=new UTF8Encoding(false,true).GetString(bytes); clipboardMessage="文本剪贴板已同步。"; pendingClipboard=()=> { if(!sharing.Clipboard) return; if(text.Length==0) Clipboard.Clear(); else Clipboard.SetText(text,TextDataFormat.UnicodeText); }; }
             else {
                 ValidatePng(bytes); clipboardMessage="图片剪贴板已同步。";
-                pendingClipboard=()=> { using(var m=new MemoryStream(bytes)) using(var image=Image.FromStream(m)) using(var bitmap=new Bitmap(image)) Clipboard.SetImage(bitmap); };
+                pendingClipboard=()=> { if(!sharing.Clipboard) return; using(var m=new MemoryStream(bytes)) using(var image=Image.FromStream(m)) using(var bitmap=new Bitmap(image)) Clipboard.SetImage(bitmap); };
             }
         }
         clipboardRetries=0;

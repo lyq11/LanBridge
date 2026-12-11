@@ -14,7 +14,7 @@ static class FeatureTests {
     static byte[] Message(char op,Action<BinaryWriter> body=null) { using(var m=new MemoryStream()) using(var w=new BinaryWriter(m)) { w.Write((byte)op); if(body!=null) body(w); return m.ToArray(); } }
     public static void Run() {
         string root=Path.Combine(Path.GetTempPath(),"LanBridgeTest-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
-        try { TestPaths(root); TestTransfer(root); TestAbort(root); TestProtection(); TestBulkNetwork(); TestPng(); LifecycleTests.Run(); ReceiverThreadTests.Run(); }
+        try { TestPaths(root); TestTransfer(root); TestAbort(root); TestProtection(); TestBulkNetwork(); TestPng(); SharingTests.Run(); LifecycleTests.Run(); ReceiverThreadTests.Run(); }
         finally { string full=Path.GetFullPath(root); if(full.StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(full).StartsWith("LanBridgeTest-")) Directory.Delete(full,true); }
     }
     static void TestPaths(string root) {
