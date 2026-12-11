@@ -1,0 +1,13 @@
+# Build outputs
+*.exe
+*.pdb
+*.obj
+bin/
+obj/
+.vs/
+
+# Local configuration and diagnostics
+settings.xml
+diagnostics.log
+*.partial-*
+*.tmp
