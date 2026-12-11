@@ -1,0 +1,117 @@
+name: Publish Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-v2.7
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: v2.7
+    steps:
+      - name: Check out exact source commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init .
+          git remote add origin "https://github.com/$env:GITHUB_REPOSITORY.git"
+          git fetch --depth 1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Source checkout failed' }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source checkout failed' }
+
+      - name: Run regression tests and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\build.ps1 -Test
+          & .\build.ps1
+          if (-not (Test-Path -LiteralPath '.\LanBridge.exe')) { throw 'Build output missing' }
+
+      - name: Package portable executable and documentation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = "LanBridge-$env:RELEASE_TAG-win-x64"
+          New-Item -ItemType Directory -Path "dist/$folder" -Force | Out-Null
+          foreach ($file in @('LanBridge.exe', 'README.md', '使用说明.md', 'CHANGELOG.md', '安装常驻服务.ps1', '卸载常驻服务.ps1', '预览界面.cmd')) {
+            Copy-Item -LiteralPath $file -Destination "dist/$folder"
+          }
+          Copy-Item -LiteralPath docs -Destination "dist/$folder/docs" -Recurse
+          $zip = "$folder.zip"
+          Compress-Archive -LiteralPath "dist/$folder" -DestinationPath "dist/$zip"
+          $hash = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$hash  $zip`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Upload assets and publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          $notes = @'
+          ## 邻屏 v2.7 — 一套键鼠，两台电脑
+
+          **直接下载下方 `LanBridge-v2.7-win-x64.zip`，解压后运行 `LanBridge.exe`，无需自行编译。**
+
+          ### 包含功能
+          - 左右边缘跨屏，共用鼠标键盘。
+          - 双向文本、图片剪贴板和多文件／文件夹传输，主控统一设置。
+          - 独立输入与剪贴板线程，后台数据限速、延迟自适应降速。
+          - 传输暂停／继续／取消，文件通道失败不连带断开输入连接。
+          - 托盘运行、登录自启、自动重连和可选 Windows 常驻服务。
+
+          ### 使用前
+          1. 两台均需 Windows 10 / 11 x64、.NET Framework 4.8，使用相同 v2.7；与旧版协议不兼容。
+          2. 接收端生成口令并开始监听；主控填写接收端 IP 与相同口令后连接。
+          3. 接收端需允许 TCP 24872 / 24873。Ctrl + Alt + Esc 可返回本机。
+
+          升级已安装的常驻服务时，也请更新服务副本。完整步骤见压缩包内「使用说明.md」。
+
+          ### 当前限制
+          暂无断点续传。程序未签名、自定义加密协议未经独立安全审计，请在可信局域网使用。限速不能保证拥堵网络下的零延迟。
+
+          `SHA256SUMS.txt` 可用于校验压缩包；Source code 是 GitHub 自动生成的源码包，不是可执行程序。
+          '@
+          $release = $null
+          try { $release = Invoke-RestMethod -Uri "$api/releases/tags/$env:RELEASE_TAG" -Headers $headers }
+          catch { if ([int]$_.Exception.Response.StatusCode -ne 404) { throw } }
+          if ($release -and -not $release.draft) {
+            if (@($release.assets | Where-Object name -eq "LanBridge-$env:RELEASE_TAG-win-x64.zip").Count -eq 1) {
+              Write-Output "Release already published: $($release.html_url)"
+              exit 0
+            }
+            throw 'A published release already exists without the expected package; no assets were overwritten.'
+          }
+          if (-not $release) {
+            $body = @{ tag_name = $env:RELEASE_TAG; target_commitish = $env:GITHUB_SHA; name = '邻屏 v2.7 · 输入优先的后台传输'; body = $notes; draft = $true; prerelease = $false } | ConvertTo-Json
+            $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+          }
+          $upload = $release.upload_url -replace '\{.*$', ''
+          foreach ($file in Get-ChildItem -LiteralPath dist -File) {
+            $existing = @($release.assets | Where-Object name -eq $file.Name)
+            if ($existing.Count -gt 0) {
+              $expected = 'sha256:' + (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($existing[0].digest -ne $expected) { throw "Existing draft asset differs: $($file.Name)" }
+              continue
+            }
+            $name = [Uri]::EscapeDataString($file.Name)
+            Invoke-RestMethod -Method Post -Uri "${upload}?name=$name" -Headers $headers -ContentType 'application/octet-stream' -InFile $file.FullName | Out-Null
+          }
+          $body = @{ draft = $false; make_latest = 'true'; body = $notes } | ConvertTo-Json
+          $published = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+          Write-Output "Published: $($published.html_url)"
+
