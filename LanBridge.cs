@@ -137,15 +137,15 @@ sealed partial class BridgeForm : Form {
     readonly bool testMode;
     System.Threading.Timer networkHeartbeat;
     InputPump receiverPump;
-    Native.Hook mouseProc,keyProc; IntPtr mouseHook,keyHook;
+    HookWorker hookWorker; StaWorker clipboardWorker;
     TcpListener listener; TcpClient pending; SecureWire wire;
     readonly object networkGate=new object();
-    bool running,controller,remote; int generation,direction=1; long cooldown;
+    volatile bool running,controller,remote; int generation,direction=1; long cooldown;
     Point anchor; int returnY=5000;
     readonly HashSet<int> physicalKeys=new HashSet<int>();
     public BridgeForm(bool background=false,bool testMode=false) {
         this.testMode=testMode;
-        Text="邻屏 2.5 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
+        Text="邻屏 2.6 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
         Font=new Font("Microsoft YaHei UI",10); BackColor=Color.FromArgb(246,248,251); Padding=new Padding(22);
         var title=new Label { Text="邻屏  LanBridge",Font=new Font(Font.FontFamily,20,FontStyle.Bold),Location=new Point(24,18),AutoSize=true }; Controls.Add(title);
         AddLabel("一套鼠标键盘，在两台 Windows 之间移动。",24,61,600);
@@ -162,7 +162,7 @@ sealed partial class BridgeForm : Form {
         AddLabel("紧急返回：Ctrl + Alt + Esc　 ·　关闭窗口进入托盘，托盘菜单可退出",24,693,610);
         role.SelectedIndexChanged+=(s,e)=>RefreshRole(); generate.Click+=(s,e)=> { secret.Text=SecureWire.NewKey(); secret.UseSystemPasswordChar=false; };
         start.Click+=(s,e)=>StartSession(); stop.Click+=(s,e)=>StopSession("已停止，控制在本机。");
-        heartbeat.Interval=500; heartbeat.Tick+=(s,e)=> { if(!testMode) { PollClipboard(); RetryConnection(); } }; heartbeat.Start();
+        heartbeat.Interval=500; heartbeat.Tick+=(s,e)=> { if(!testMode) { RetryConnection(); } }; heartbeat.Start();
         networkHeartbeat=new System.Threading.Timer(s=> {
             try {
                 SecureWire input=Volatile.Read(ref wire),data=Volatile.Read(ref dataWire); if(input!=null) input.Send(Packet('P')); if(data!=null) data.Send(new byte[]{(byte)'P'});
@@ -170,6 +170,7 @@ sealed partial class BridgeForm : Form {
             } catch(Exception e) { Diagnostic.Write("heartbeat-error "+e.GetType().Name); }
         },null,500,500);
         InitializeFeatures(background); BuildAppearance(); RefreshRole();
+        if(!testMode) clipboardWorker=new StaWorker("LanBridge clipboard",tick:PollClipboard,failed:e=>ReportClipboard("剪贴板处理失败："+e.Message));
     }
     void AddLabel(string text,int x,int y,int width) { Controls.Add(new Label { Text=text,Location=new Point(x,y),Size=new Size(width,26) }); }
     void Place(Control c,int x,int y,int w) { c.Location=new Point(x,y); c.Size=new Size(w,31); Controls.Add(c); }
@@ -212,42 +213,36 @@ sealed partial class BridgeForm : Form {
             });
         } catch(Exception e) { StopSession("启动失败："+e.Message,true); }
     }
-    void InstallHooks() {
-        mouseProc=MouseHook; keyProc=KeyHook; IntPtr mod=Native.GetModuleHandle(null);
-        keyHook=Native.SetWindowsHookEx(13,keyProc,mod,0); if(controller) mouseHook=Native.SetWindowsHookEx(14,mouseProc,mod,0);
-        if(keyHook==IntPtr.Zero || (controller&&mouseHook==IntPtr.Zero)) throw new IOException("无法安装输入钩子："+Marshal.GetLastWin32Error());
-    }
+    void InstallHooks() { hookWorker=new HookWorker(controller,KeyHook,MouseHook,()=>physicalKeys.Clear()); }
     void StopSession(string message,bool retry=false) {
         Diagnostic.Write("stop role="+(controller?"controller":"receiver")+" reason="+message);
         lock(networkGate) { running=false; ++generation; if(pending!=null) { pending.Close(); pending=null; } }
         StopDataChannel(); retryAt=retry&&automatic.Checked?DateTime.UtcNow.Ticks+TimeSpan.FromSeconds(5).Ticks:0;
-        if(remote) { Send('L'); ReturnLocal(); }
+        if(remote) { Send('L'); ReturnLocal(); } HookWorker hooks=hookWorker; hookWorker=null; if(hooks!=null) hooks.Dispose(); remote=false;
         InputPump input=Interlocked.Exchange(ref receiverPump,null); if(input!=null) input.Dispose();
         SecureWire old=wire; wire=null; if(old!=null) old.Dispose();
         if(listener!=null) { listener.Stop(); listener=null; } if(pending!=null) { pending.Close(); pending=null; }
-        if(mouseHook!=IntPtr.Zero) { Native.UnhookWindowsHookEx(mouseHook); mouseHook=IntPtr.Zero; }
-        if(keyHook!=IntPtr.Zero) { Native.UnhookWindowsHookEx(keyHook); keyHook=IntPtr.Zero; }
-        physicalKeys.Clear(); role.Enabled=secret.Enabled=generate.Enabled=start.Enabled=true; stop.Enabled=false; RefreshRole(); status.Text=message;
+        role.Enabled=secret.Enabled=generate.Enabled=start.Enabled=true; stop.Enabled=false; RefreshRole(); status.Text=message;
     }
     void ReturnLocal() {
         remote=false; Rectangle r=SystemInformation.VirtualScreen;
         Native.SetCursorPos(direction==1?r.Right-12:r.Left+11,r.Top+(int)((r.Height-1)*(returnY/10000.0)));
-        cooldown=Environment.TickCount; status.Text="已返回本机。";
+        cooldown=Environment.TickCount; UI(()=>status.Text="已返回本机。");
     }
     void EnterRemote(Native.POINT p) {
         Rectangle r=SystemInformation.VirtualScreen; returnY=(int)((p.y-r.Top)*10000L/Math.Max(1,r.Height-1));
         remote=true; anchor=new Point(r.Left+r.Width/2,r.Top+r.Height/2);
-        Send('E',direction,returnY); Native.SetCursorPos(anchor.X,anchor.Y); status.Text="正在控制另一台电脑 · Ctrl + Alt + Esc 返回";
+        Send('E',direction,returnY); Native.SetCursorPos(anchor.X,anchor.Y); UI(()=>status.Text="正在控制另一台电脑 · Ctrl + Alt + Esc 返回");
     }
     IntPtr MouseHook(int code,IntPtr w,IntPtr l) {
-        if(code<0||!controller||wire==null) return Native.CallNextHookEx(mouseHook,code,w,l);
+        if(code<0||!running||!controller||wire==null) return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
         Native.Mouse m=(Native.Mouse)Marshal.PtrToStructure(l,typeof(Native.Mouse));
-        if((m.flags&1)!=0) return Native.CallNextHookEx(mouseHook,code,w,l);
+        if((m.flags&1)!=0) return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
         int msg=w.ToInt32();
         if(!remote) {
             Rectangle r=SystemInformation.VirtualScreen;
             if(msg==0x200 && unchecked((uint)(Environment.TickCount-(int)cooldown))>700 && physicalKeys.Count==0 && !AnyButtonDown() && (direction==1?m.pt.x>=r.Right-1:m.pt.x<=r.Left)) { EnterRemote(m.pt); return new IntPtr(1); }
-            return Native.CallNextHookEx(mouseHook,code,w,l);
+            return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
         }
         if(msg==0x200) {
             int dx=m.pt.x-anchor.X,dy=m.pt.y-anchor.Y;
@@ -257,16 +252,16 @@ sealed partial class BridgeForm : Form {
     }
     static bool AnyButtonDown() { return new int[]{1,2,4,5,6}.Any(v=>(Native.GetAsyncKeyState(v)&0x8000)!=0); }
     IntPtr KeyHook(int code,IntPtr w,IntPtr l) {
-        if(code<0) return Native.CallNextHookEx(keyHook,code,w,l);
+        if(code<0||!running) return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
         Native.Key k=(Native.Key)Marshal.PtrToStructure(l,typeof(Native.Key));
-        if((k.flags&0x10)!=0) return Native.CallNextHookEx(keyHook,code,w,l);
+        if((k.flags&0x10)!=0) return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
         bool up=(k.flags&0x80)!=0; int vk=(int)k.vk;
         if(up) physicalKeys.Remove(vk); else physicalKeys.Add(vk);
         bool ctrl=physicalKeys.Contains(0xA2)||physicalKeys.Contains(0xA3)||physicalKeys.Contains(0x11);
         bool alt=physicalKeys.Contains(0xA4)||physicalKeys.Contains(0xA5)||physicalKeys.Contains(0x12);
-        if(!up&&vk==27&&ctrl&&alt) { if(controller&&remote) { Send('L'); ReturnLocal(); } else StopSession("已紧急停止，控制在本机。"); return new IntPtr(1); }
+        if(!up&&vk==27&&ctrl&&alt) { if(controller&&remote) { Send('L'); ReturnLocal(); } else UI(()=>StopSession("已紧急停止，控制在本机。")); return new IntPtr(1); }
         if(controller&&remote) { Send('K',vk,(int)k.scan,(int)k.flags); return new IntPtr(1); }
-        return Native.CallNextHookEx(keyHook,code,w,l);
+        return Native.CallNextHookEx(IntPtr.Zero,code,w,l);
     }
     void Receive(byte[] b) {
         if(b.Length==0) throw new IOException("空消息。"); char op=(char)b[0];
@@ -283,7 +278,7 @@ sealed partial class BridgeForm : Form {
     void DispatchInput(SecureWire channel,byte[] b,bool main) {
         if(!Object.ReferenceEquals(Volatile.Read(ref wire),channel)) return;
         if(b.Length==1&&b[0]=='P') return;
-        if(main) { UI(()=> { if(wire==channel) { try { Receive(b); } catch(Exception e) { StopSession(e.Message,true); } } }); return; }
+        if(main) { HookWorker hooks=hookWorker; if(hooks!=null) hooks.Post(()=> { if(wire==channel) { try { Receive(b); } catch(Exception e) { UI(()=>StopSession(e.Message,true)); } } }); return; }
         InputPump input=Volatile.Read(ref receiverPump);
         if(input!=null&&!Object.ReferenceEquals(input.Owner,channel)) return;
         if(input==null||!input.Post(b)) throw new IOException("输入线程已停止或队列拥堵。");
