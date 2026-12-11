@@ -56,8 +56,8 @@ sealed class TransferPipe : IDisposable {
     void SendStream(string name,Stream stream) {
         long length=stream.Length; Send((byte)'H',w=> { w.Write(name); w.Write(length); });
         using(var sha=SHA256.Create()) {
-            byte[] buffer=new byte[65536]; long sent=0; int n;
-            while((n=stream.Read(buffer,0,buffer.Length))>0) { if(sent+n>length) throw new IOException("源文件大小发生变化。"); sha.TransformBlock(buffer,0,n,null,0); int count=n; Send((byte)'D',w=>w.Write(buffer,0,count)); sent+=n; }
+            byte[] buffer=new byte[65536]; long sent=0,reported=0; int n;
+            while((n=stream.Read(buffer,0,buffer.Length))>0) { if(sent+n>length) throw new IOException("源文件大小发生变化。"); sha.TransformBlock(buffer,0,n,null,0); int count=n; Send((byte)'D',w=>w.Write(buffer,0,count)); sent+=n; if(sent-reported>=1024*1024||sent==length) { reported=sent; progress("发送进度："+(length==0?100:sent*100/length)+"% · "+(String.IsNullOrEmpty(name)?"剪贴板":name)+"（入发送队列，完成以对方确认为准）"); } }
             if(sent!=length) throw new IOException("源文件大小发生变化。"); sha.TransformFinalBlock(new byte[0],0,0); Send((byte)'Z',w=>w.Write(sha.Hash));
         }
     }

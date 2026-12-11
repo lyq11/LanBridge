@@ -19,6 +19,7 @@ namespace LanBridge {
 public sealed class Options {
     public int Role,Side; public string Target="",Listen="",ProtectedKey="";
     public bool Clipboard=true,Files=true,Automatic=true;
+    public decimal TransferMiB=2;
     public static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LanBridge"); } }
     public static string Location { get { return Path.Combine(Folder,"settings.xml"); } }
     public string Key { get { if(String.IsNullOrEmpty(ProtectedKey)) return ""; return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(ProtectedKey),null,DataProtectionScope.CurrentUser)); } }
@@ -37,6 +38,10 @@ sealed partial class BridgeForm {
     Action pendingClipboard; int clipboardRetries,clipboardSending; string clipboardMessage;
     readonly SharingPolicy sharing=new SharingPolicy();
     bool applyingSharing; bool ownClipboard=true,ownFiles=true;
+    readonly NumericUpDown transferLimit=new NumericUpDown { Minimum=.125M,Maximum=20,DecimalPlaces=3,Increment=.125M,Value=2 };
+    readonly Button pauseTransfer=new FluentButton(),cancelTransfer=new FluentButton();
+    IPAddress dataAddress; string dataBinding; bool dataMain,dataConnectedOnce; long dataRetryAt; int dataAttempt;
+    decimal ownTransferMiB=2;
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
 
     void InitializeFeatures(bool background) {
@@ -58,6 +63,8 @@ sealed partial class BridgeForm {
             Options o=testMode?new Options { Automatic=false }:Options.Load(); role.SelectedIndex=o.Role==1?1:0; side.SelectedIndex=o.Side==1?1:0;
             target.Text=o.Target; if(addresses.Items.Contains(o.Listen)) addresses.SelectedItem=o.Listen;
             secret.Text=o.Key; syncClipboard.Checked=o.Clipboard; syncFiles.Checked=o.Files; automatic.Checked=o.Automatic;
+            transferLimit.Value=Math.Max(.125M,Math.Min(20,o.TransferMiB)); governor.SetLimit((int)(transferLimit.Value*1024*1024));
+            ownTransferMiB=transferLimit.Value;
         } catch(Exception e) { syncClipboard.Checked=syncFiles.Checked=automatic.Checked=true; transferStatus.Text="旧配置读取失败，请重新填写："+e.Message; }
         using(var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) startup.Checked=k!=null&&k.GetValue("LanBridge")!=null;
         save.Click+=(s,e)=> { try { SaveOptions(); transferStatus.Text="配置已保存；口令由当前 Windows 用户加密。"; } catch(Exception ex) { transferStatus.Text="保存失败："+ex.Message; } };
@@ -78,6 +85,9 @@ sealed partial class BridgeForm {
         Shown+=(s,e)=> { if(testMode) return; ResetClipboardSequence(); if(background) BeginInvoke(new Action(()=>HideToTray("background"))); if(automatic.Checked&&!String.IsNullOrEmpty(secret.Text)) BeginInvoke(new Action(StartSession)); };
         ownClipboard=syncClipboard.Checked; ownFiles=syncFiles.Checked;
         syncClipboard.CheckedChanged+=(s,e)=>SharingChanged(); syncFiles.CheckedChanged+=(s,e)=>SharingChanged();
+        transferLimit.ValueChanged+=(s,e)=> { if(!loading&&!applyingSharing&&role.SelectedIndex==0) PublishTransferSettings(); };
+        pauseTransfer.Text="暂停传输"; pauseTransfer.Click+=(s,e)=> { if(role.SelectedIndex!=0) return; governor.Paused=!governor.Paused; pauseTransfer.Text=governor.Paused?"继续传输":"暂停传输"; PublishTransferSettings(); };
+        cancelTransfer.Text="取消当前传输"; cancelTransfer.Click+=(s,e)=> { if(wire!=null) DataFault("已取消当前传输，输入连接保持，5 秒后恢复文件通道。"); };
         loading=false;
     }
     void FeatureControl(Control c,int x,int y,int width) { c.Location=new Point(x,y); c.Size=new Size(width,30); Controls.Add(c); }
@@ -119,6 +129,7 @@ sealed partial class BridgeForm {
     void SaveOptions() {
         if(testMode) return;
         var o=new Options { Role=role.SelectedIndex,Side=side.SelectedIndex,Target=target.Text.Trim(),Listen=addresses.Text,Clipboard=ownClipboard,Files=ownFiles,Automatic=automatic.Checked };
+        o.TransferMiB=ownTransferMiB;
         o.Protect(secret.Text.Trim()); o.Save();
     }
     void RetryConnection() { if(!exiting&&!running&&retryAt!=0&&DateTime.UtcNow.Ticks>=retryAt) { retryAt=0; if(automatic.Checked) StartSession(); } }
@@ -126,31 +137,34 @@ sealed partial class BridgeForm {
     void QueueFiles(string[] paths) { TransferPipe pipe=transfer; if(pipe==null||!sharing.Files) return; Task.Run(()=>RunTransfer(pipe,()=> { if(sharing.Files) pipe.SendFiles(paths); })); }
     void QueueClipboard(TransferPipe pipe,Action action) { Interlocked.Exchange(ref clipboardSending,1); Task.Run(()=> { try { RunTransfer(pipe,action); } finally { Interlocked.Exchange(ref clipboardSending,0); } }); }
     void RunTransfer(TransferPipe pipe,Action action) {
-        try { action(); } catch(OperationCanceledException) {} catch(Exception e) { UI(()=> { if(transfer==pipe) { transferStatus.Text="传输失败："+e.Message; StopSession("文件传输中断，已释放输入控制。",true); } }); }
+        try { action(); } catch(OperationCanceledException) {} catch(Exception e) { UI(()=> { if(transfer==pipe) DataFault("传输失败："+e.Message); }); }
     }
     void RegisterPending(TcpClient tcp,int epoch,bool bulk) { lock(networkGate) { if(!running||epoch!=generation) { tcp.Close(); throw new OperationCanceledException(); } if(bulk) dataPending=tcp; else pending=tcp; } }
     void StartDataChannel(IPAddress ip,string key,int epoch,bool main) {
+        dataAddress=ip; dataBinding=key; dataMain=main; dataRetryAt=0; int attempt=++dataAttempt;
         var cancellation=new CancellationTokenSource(); dataCancel=cancellation;
-        try { if(!main) { dataListener=new TcpListener(ip,24873); dataListener.Start(1); } } catch(Exception e) { StopSession("文件通道监听失败："+e.Message,true); return; }
+        try { if(!main) { dataListener=new TcpListener(ip,24873); dataListener.Start(1); } } catch(Exception e) { DataFault("文件通道监听失败："+e.Message); return; }
         TcpListener listen=dataListener;
         Task.Run(()=> {
             TcpClient tcp=null; SecureWire channel=null;
             try {
                 if(main) {
-                    for(int attempt=0;attempt<20;attempt++) {
+                    for(int retry=0;retry<20;retry++) {
                         cancellation.Token.ThrowIfCancellationRequested(); tcp=new TcpClient(AddressFamily.InterNetwork); RegisterPending(tcp,epoch,true);
                         try { var task=tcp.ConnectAsync(ip,24873); if(!task.Wait(1500)) throw new IOException("文件端口连接超时。"); break; }
-                        catch { tcp.Close(); tcp=null; if(attempt==19) throw; cancellation.Token.WaitHandle.WaitOne(250); }
+                        catch { tcp.Close(); tcp=null; if(retry==19) throw; cancellation.Token.WaitHandle.WaitOne(250); }
                     }
                 } else tcp=listen.AcceptTcpClient();
                 cancellation.Token.ThrowIfCancellationRequested(); RegisterPending(tcp,epoch,true); channel=new SecureWire(tcp,key,!main,true); SecureWire ready=channel;
                 UI(()=> {
-                    if(epoch!=generation||!running) { ready.Dispose(); return; }
+                    if(epoch!=generation||!running||attempt!=dataAttempt) { ready.Dispose(); return; }
+                    ready.Governor=governor;
                     dataWire=ready; dataPending=null; if(dataListener!=null) { dataListener.Stop(); dataListener=null; }
                     TransferPipe pipe=null;
                     pipe=new TransferPipe(inbox,(b,t)=>ready.SendBulk(b,t),(type,value)=> { StaWorker worker=clipboardWorker; if(worker!=null) worker.Post(()=> { if(transfer==pipe) { try { ReceiveAsset(type,value); } catch(Exception ex) { ReportClipboard("接收内容无效："+ex.Message); } } }); },message=>UI(()=> { if(transfer==pipe) transferStatus.Text=message; }));
                     transfer=pipe;
                     ready.Message=b=> {
+                        if(b.Length>0&&b[0]=='V') { AcceptTransferSettings(b,main); return; }
                         if(b.Length>0&&b[0]=='S') {
                             sharing.Accept(b,main);
                             UI(()=> { if(dataWire==ready) { ApplySharingDisplay(); ResetClipboardSequence(); } });
@@ -158,13 +172,14 @@ sealed partial class BridgeForm {
                         }
                         pipe.Receive(b);
                     };
-                    ready.Ended=message=>UI(()=> { if(dataWire==ready) StopSession("文件通道断开："+message,true); });
+                    ready.Ended=message=>UI(()=> { if(dataWire==ready) DataFault("文件通道断开："+message); });
                     sharing.Reset(); if(main) ready.Send(sharing.Publish(ownClipboard,ownFiles));
+                    if(main) PublishTransferSettings();
                     ready.Start(); ApplySharingDisplay(); ResetClipboardSequence(); transferStatus.Text="剪贴板 / 文件通道已就绪，接收目录："+inbox;
                     // Send the current clipboard once so pre-connection copies can be pasted remotely.
-                    ResetClipboardSequence(true);
+                    if(!dataConnectedOnce) ResetClipboardSequence(true); dataConnectedOnce=true;
                 });
-            } catch(Exception e) { if(channel!=null) channel.Dispose(); else if(tcp!=null) tcp.Close(); UI(()=> { if(epoch==generation) StopSession("文件通道失败："+e.GetBaseException().Message,true); }); }
+            } catch(Exception e) { if(channel!=null) channel.Dispose(); else if(tcp!=null) tcp.Close(); UI(()=> { if(epoch==generation&&attempt==dataAttempt) DataFault("文件通道失败："+e.GetBaseException().Message); }); }
         });
     }
     void SharingChanged() {
@@ -174,14 +189,34 @@ sealed partial class BridgeForm {
         if(!ownClipboard&&!ownFiles&&clipboardWorker!=null) clipboardWorker.Post(()=>pendingClipboard=null);
         ResetClipboardSequence();
     }
+    void PublishTransferSettings() {
+        ownTransferMiB=transferLimit.Value; governor.SetLimit((int)(ownTransferMiB*1024*1024));
+        byte[] packet=new byte[6]; packet[0]=(byte)'V'; Buffer.BlockCopy(BitConverter.GetBytes(governor.Limit),0,packet,1,4); packet[5]=(byte)(governor.Paused?1:0);
+        SecureWire data=dataWire; if(data!=null) data.Send(packet);
+    }
+    void AcceptTransferSettings(byte[] b,bool main) {
+        if(main||b.Length!=6||b[5]>1) throw new IOException("无效主控传输设置。");
+        int rate=BitConverter.ToInt32(b,1); governor.SetLimit(rate); governor.Paused=b[5]!=0;
+        UI(()=> { if(dataWire==null) return; applyingSharing=true; try { transferLimit.Value=(decimal)rate/(1024*1024); pauseTransfer.Text=governor.Paused?"继续传输":"暂停传输"; } finally { applyingSharing=false; } });
+    }
+    void DataFault(string reason) {
+        StopDataChannel(); ApplySharingDisplay(); transferStatus.Text=reason+"（鼠标键盘连接保持）";
+        if(wire!=null&&running) dataRetryAt=DateTime.UtcNow.Ticks+TimeSpan.FromSeconds(5).Ticks;
+    }
+    void RetryDataChannel() {
+        if(dataRetryAt!=0&&DateTime.UtcNow.Ticks>=dataRetryAt&&wire!=null&&running) { dataRetryAt=0; StartDataChannel(dataAddress,dataBinding,generation,dataMain); }
+    }
     void ApplySharingDisplay() {
         bool main=role.SelectedIndex==0;
         applyingSharing=true;
         try { syncClipboard.Enabled=syncFiles.Enabled=main; syncClipboard.Checked=main?ownClipboard:sharing.Clipboard; syncFiles.Checked=main?ownFiles:sharing.Files; }
         finally { applyingSharing=false; }
+        transferLimit.Enabled=pauseTransfer.Enabled=main;
+        if(main&&transferLimit.Value!=ownTransferMiB) { applyingSharing=true; try { transferLimit.Value=ownTransferMiB; } finally { applyingSharing=false; } governor.SetLimit((int)(ownTransferMiB*1024*1024)); }
         if(sharingNote!=null) sharingNote.Text=main?"这些设置同时应用于两台电脑，修改后立即生效。":sharing.Ready?"由主控端统一设置；这里显示当前生效状态。":"由主控端统一设置，连接后自动同步。";
     }
     void StopDataChannel() {
+        ++dataAttempt; dataRetryAt=0;
         sharing.Reset();
         if(dataCancel!=null) { dataCancel.Cancel(); dataCancel=null; }
         if(dataListener!=null) { dataListener.Stop(); dataListener=null; }

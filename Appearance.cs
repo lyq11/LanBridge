@@ -131,7 +131,7 @@ sealed partial class BridgeForm {
         var sideFoot=new Panel { Dock=DockStyle.Bottom,Height=113,BackColor=sidebar.BackColor }; sidebar.Controls.Add(sideFoot);
         TextLabel(sideFoot,Environment.MachineName,24,15,175,25,9.5f,true).AutoEllipsis=true;
         sidebarState=TextLabel(sideFoot,"● 未连接",24,43,178,23,9,false); sidebarState.ForeColor=Fluent.Muted;
-        TextLabel(sideFoot,"版本 2.6  ·  Windows",24,77,184,23,8.5f,false).ForeColor=Fluent.Muted;
+        TextLabel(sideFoot,"版本 2.7  ·  Windows",24,77,184,23,8.5f,false).ForeColor=Fluent.Muted;
         BuildConnectionPage(appearancePages[0]); BuildSharingPage(appearancePages[1]); BuildGeneralPage(appearancePages[2]);
         status.TextChanged+=(s,e)=>UpdateConnectionAppearance(); role.SelectedIndexChanged+=(s,e)=>UpdateConnectionAppearance(); side.SelectedIndexChanged+=(s,e)=> { devices.Reverse=side.SelectedIndex==1; devices.Invalidate(); };
         SelectPage(0); UpdateConnectionAppearance(); ResumeLayout(true);
@@ -167,17 +167,21 @@ sealed partial class BridgeForm {
         toggle.Parent=card; toggle.Location=new Point(card.Width-108,29); toggle.Size=new Size(84,31); toggle.Anchor=AnchorStyles.Top|AnchorStyles.Right; toggle.AccessibleName=title; toggle.BackColor=Color.White; toggle.Font=Font;
     }
     void BuildSharingPage(Panel page) {
-        var canvas=PageCanvas(page,"共享与传输","让复制、粘贴和文件往来，像在同一台电脑上一样简单。",660);
+        var canvas=PageCanvas(page,"共享与传输","让复制、粘贴和文件往来，像在同一台电脑上一样简单。",830);
         ToggleCard(canvas,103,"共享剪贴板","在两台电脑之间同步复制的文本和图片。",syncClipboard);
         var files=Card(canvas,207,143); TextLabel(files,"共享文件与文件夹",24,18,540,25,10.5f,false); TextLabel(files,"复制文件后自动发送，也可以手动选择文件。",24,48,540,25,9,false).ForeColor=Fluent.Muted;
         syncFiles.Parent=files; syncFiles.Location=new Point(files.Width-108,28); syncFiles.Size=new Size(84,31); syncFiles.Anchor=AnchorStyles.Top|AnchorStyles.Right; syncFiles.AccessibleName="共享文件与文件夹"; syncFiles.BackColor=Color.White;
         ReparentButton(sendFiles,files,"发送文件…",24,91,132); ReparentButton(sendFolder,files,"发送文件夹…",168,91,144);
-        var destination=Card(canvas,365,96); TextLabel(destination,"接收目录",24,17,400,26,10.5f,false); var path=TextLabel(destination,inbox,24,48,510,27,9,false); path.AutoEllipsis=true; path.ForeColor=Fluent.Muted; path.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right;
+        var bandwidth=Card(canvas,365,100); TextLabel(bandwidth,"传输速度上限",24,18,400,26,10.5f,false); TextLabel(bandwidth,"由主控设置；操作鼠标或延迟升高时自动降速。",24,53,500,26,9,false).ForeColor=Fluent.Muted;
+        transferLimit.Parent=bandwidth; transferLimit.Location=new Point(bandwidth.Width-198,30); transferLimit.Size=new Size(100,28); transferLimit.Anchor=AnchorStyles.Top|AnchorStyles.Right; transferLimit.AccessibleName="传输速度上限 MiB/s";
+        var unit=TextLabel(bandwidth,"MiB/s",bandwidth.Width-86,34,65,25,9,false); unit.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        var destination=Card(canvas,481,96); TextLabel(destination,"接收目录",24,17,400,26,10.5f,false); var path=TextLabel(destination,inbox,24,48,510,27,9,false); path.AutoEllipsis=true; path.ForeColor=Fluent.Muted; path.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right;
         ReparentButton(openInbox,destination,"打开文件夹",destination.Width-159,30,135); openInbox.Anchor=AnchorStyles.Top|AnchorStyles.Right;
-        var activity=Card(canvas,477,116); TextLabel(activity,"传输动态",24,18,550,26,10.5f,false);
+        var activity=Card(canvas,593,116); TextLabel(activity,"传输动态",24,18,550,26,10.5f,false);
         transferStatus.Parent=activity; transferStatus.Location=new Point(24,51); transferStatus.Size=new Size(activity.Width-48,47); transferStatus.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right; transferStatus.Font=Font; transferStatus.ForeColor=Fluent.Muted; transferStatus.BackColor=Color.White;
         if(String.IsNullOrEmpty(transferStatus.Text)) transferStatus.Text="等待传输。连接成功后，即可共享剪贴板和文件。";
-        sharingNote=TextLabel(canvas,"这些设置同时应用于两台电脑，修改后立即生效。",2,611,700,25,9,false); sharingNote.ForeColor=Fluent.Muted;
+        ReparentButton(pauseTransfer,canvas,pauseTransfer.Text,0,725,128); ReparentButton(cancelTransfer,canvas,"取消当前传输",140,725,148);
+        sharingNote=TextLabel(canvas,"这些设置同时应用于两台电脑，修改后立即生效。",2,777,700,25,9,false); sharingNote.ForeColor=Fluent.Muted;
     }
     void BuildGeneralPage(Panel page) {
         var canvas=PageCanvas(page,"常规设置","设置启动方式，让邻屏随时准备就绪。",655);
@@ -187,7 +191,7 @@ sealed partial class BridgeForm {
         TextLabel(service,"登录后启动邻屏，并在程序异常退出后重新启动。",24,58,650,26,9.5f,false).ForeColor=Fluent.Muted;
         ReparentButton(install,service,"安装 / 更新服务…",24,112,178); ReparentButton(uninstall,service,"卸载服务…",214,112,139);
         TextLabel(service,"需要管理员权限",374,119,300,24,9,false).ForeColor=Fluent.Muted;
-        var about=Card(canvas,510,100); TextLabel(about,"邻屏  2.6",24,18,500,28,12,true); TextLabel(about,"局域网直连  ·  无需账号  ·  Windows 鼠标键盘共享",24,55,660,25,9,false).ForeColor=Fluent.Muted;
+        var about=Card(canvas,510,100); TextLabel(about,"邻屏  2.7",24,18,500,28,12,true); TextLabel(about,"局域网直连  ·  无需账号  ·  Windows 鼠标键盘共享",24,55,660,25,9,false).ForeColor=Fluent.Muted;
     }
     void SelectPage(int index) {
         if(appearancePages==null) return;
@@ -202,7 +206,7 @@ sealed partial class BridgeForm {
         sidebarState.Text=connected?"● 已连接":running?"● 连接中":"● 未连接"; sidebarState.ForeColor=connected?Color.FromArgb(24,111,61):Fluent.Muted;
     }
     internal void EnablePreview() {
-        Text="邻屏 2.6 · 界面预览"; start.Enabled=stop.Enabled=save.Enabled=startup.Enabled=install.Enabled=uninstall.Enabled=false;
+        Text="邻屏 2.7 · 界面预览"; start.Enabled=stop.Enabled=save.Enabled=startup.Enabled=install.Enabled=uninstall.Enabled=false;
         previewMode=true; start.Enabled=true;
         target.Text="192.168.1.20"; automatic.Checked=true; status.Text="先在另一台电脑启动接收端，再填写 IP 和配对口令。";
     }

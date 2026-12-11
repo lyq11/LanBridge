@@ -50,6 +50,7 @@ static class LifecycleTests {
                                 timer.Stop(); timer.Dispose();
                                 try {
                                     Check(form.IsTestConnectionAlive&&!closed.IsSet&&Volatile.Read(ref heartbeats)>=8,"hidden receiver keeps encrypted heartbeats beyond disconnect timeout");
+                                    form.TestFileFaultIsolation();
                                     form.TestRestore(); Check(form.Visible&&form.IsTestConnectionAlive,"restore receiver without reconnecting"); verified.Set();
                                 } catch(Exception ex) { failure=ex; }
                                 finally { form.TestExplicitExit(); }
