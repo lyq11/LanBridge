@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="380" viewBox="0 0 1280 380">
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1" y1="1" y2="0"><stop stop-color="#071c33"/><stop offset="1" stop-color="#103e69"/></linearGradient>
+    <linearGradient id="screen" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#175689"/><stop offset="1" stop-color="#2878b4"/></linearGradient>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M36 0H0V36" fill="none" stroke="#b6ddff" stroke-opacity=".045"/></pattern>
+  </defs>
+  <rect width="1280" height="380" rx="18" fill="url(#bg)"/>
+  <rect width="1280" height="380" rx="18" fill="url(#grid)"/>
+  <circle cx="1150" cy="90" r="240" fill="#4daaff" opacity=".045"/>
+  <g font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif">
+    <rect x="64" y="52" width="39" height="39" rx="9" fill="#087acb"/>
+    <g fill="none" stroke="#fff" stroke-width="1.8"><rect x="71" y="61" width="18" height="12" rx="1"/><rect x="79" y="67" width="18" height="12" rx="1"/><path d="M88 79v5m-5 0h10"/></g>
+    <text x="117" y="80" fill="#e5f2ff" font-size="21" font-weight="600" letter-spacing="3">邻屏 / LANBRIDGE</text>
+    <text x="62" y="173" fill="#fff" font-size="48" font-weight="700">一套键鼠，两台电脑。</text>
+    <text x="65" y="222" fill="#adcae4" font-size="20">鼠标越过边缘，工作自然延伸。</text>
+    <text x="65" y="259" fill="#adcae4" font-size="17">键鼠共享 · 跨屏剪贴板 · 文件传输</text>
+    <rect x="65" y="300" width="285" height="31" rx="15.5" fill="#163f62"/>
+    <circle cx="83" cy="316" r="4" fill="#68dcbb"/>
+    <text x="97" y="322" fill="#c4e1f8" font-size="13" letter-spacing="1">WINDOWS  ·  LAN  ·  NO ACCOUNT</text>
+    <g fill="url(#screen)" stroke="#7cbff0" stroke-width="2">
+      <rect x="774" y="109" width="170" height="112" rx="9"/><rect x="1002" y="109" width="170" height="112" rx="9"/>
+      <path d="M859 221v21m-26 0h52m202-21v21m-26 0h52" fill="none"/>
+    </g>
+    <g fill="none" stroke="#75d6ef" stroke-width="2.5"><path d="M928 165h92" stroke-dasharray="5 6"/><path d="m1009 157 10 8-10 8"/></g>
+    <path d="m907 142 0 30 9-8 7 13 7-4-7-13 12-3z" fill="#fff"/>
+    <text x="829" y="280" fill="#a9cce8" font-size="15">本机</text><text x="1053" y="280" fill="#a9cce8" font-size="15">另一台</text>
+    <text x="776" y="326" fill="#7199bc" font-size="12" letter-spacing="3">LESS SWITCHING. MORE FLOW.</text>
+  </g>
+</svg>
