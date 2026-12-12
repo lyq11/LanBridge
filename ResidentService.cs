@@ -34,13 +34,13 @@ sealed class ResidentService : ServiceBase {
                 Process found=null; bool otherAgent=false;
                 foreach(var p in Process.GetProcessesByName("LanBridge")) {
                     bool keep=false;
-                    try { if(p.SessionId==id) { if(String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)) { found=p; keep=true; } else otherAgent=true; } } catch {}
+                    try { if(p.SessionId==id) { if(String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)) { found=p; keep=true; } else otherAgent=true; } } catch(Exception err) { Diagnostic.Error("service.process",err); }
                     if(!keep) p.Dispose(); if(found!=null) break;
                 }
                 if(found==null&&otherAgent) continue;
                 agents[id]=found??Sessions.Launch(id,exe);
             }
-        } catch(Exception e) { try { EventLog.WriteEntry("启动桌面代理失败："+e.Message,EventLogEntryType.Warning); } catch {} }
+        } catch(Exception e) { try { EventLog.WriteEntry("启动桌面代理失败："+e.Message,EventLogEntryType.Warning); } catch(Exception err) { Diagnostic.Error("service.eventlog",err); } }
         finally { Interlocked.Exchange(ref busy,0); }
     }
 }

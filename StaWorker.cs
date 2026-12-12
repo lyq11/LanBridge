@@ -25,20 +25,20 @@ sealed class StaWorker : IDisposable {
             if(initialize!=null) initialize();
             if(tick!=null) { timer=new System.Windows.Forms.Timer { Interval=500 }; timer.Tick+=(s,e)=>Execute(tick); timer.Start(); }
             ready.Set(); if(!stopped) Application.Run(context);
-        } catch(Exception e) { startupError=e; ready.Set(); if(failed!=null) failed(e); }
+        } catch(Exception e) { startupError=e; ready.Set(); if(failed!=null) failed(e); else Diagnostic.Error("sta.worker",e); }
         finally { stopped=true; if(timer!=null) timer.Dispose(); try { if(cleanup!=null) cleanup(); } finally { if(dispatcher!=null) dispatcher.Dispose(); } }
     }
-    void Execute(Action action) { if(stopped) return; try { action(); } catch(Exception e) { if(failed!=null) failed(e); } }
+    void Execute(Action action) { if(stopped) return; try { action(); } catch(Exception e) { if(failed!=null) failed(e); else Diagnostic.Error("sta.worker",e); } }
     public void Post(Action action) {
         if(stopped) return; work.Enqueue(action);
-        if(Interlocked.Exchange(ref scheduled,1)==0) try { dispatcher.BeginInvoke(new Action(Drain)); } catch(InvalidOperationException) { Interlocked.Exchange(ref scheduled,0); }
+        if(Interlocked.Exchange(ref scheduled,1)==0) try { dispatcher.BeginInvoke(new Action(Drain)); } catch(InvalidOperationException e) { Diagnostic.Error("sta.post",e); Interlocked.Exchange(ref scheduled,0); }
     }
     void Drain() {
         // Yield to Windows messages after a bounded number of callbacks.
         Action action; int count=0; while(count++<32&&work.TryDequeue(out action)) Execute(action);
         Interlocked.Exchange(ref scheduled,0); if(!work.IsEmpty) Post(()=>{});
     }
-    public void Dispose() { if(stopped) return; stopped=true; try { dispatcher.BeginInvoke(new Action(()=>context.ExitThread())); } catch(InvalidOperationException) {} }
+    public void Dispose() { if(stopped) return; stopped=true; try { dispatcher.BeginInvoke(new Action(()=>context.ExitThread())); } catch(InvalidOperationException err) { Diagnostic.Error("sta.exit",err); } }
     internal bool Join(int timeout) { return thread.Join(timeout); }
 }
 sealed class HookWorker : IDisposable {

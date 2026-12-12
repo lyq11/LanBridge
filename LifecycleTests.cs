@@ -67,7 +67,7 @@ static class LifecycleTests {
             Check(verified.IsSet,"hidden receiver lifecycle verification completes");
             Check(closed.Wait(3000),"explicit tray Exit closes receiver connection");
         } finally {
-            if(form!=null&&ui!=null&&ui.IsAlive) try { form.BeginInvoke(new Action(form.TestExplicitExit)); ui.Join(3000); } catch {}
+            if(form!=null&&ui!=null&&ui.IsAlive) try { form.BeginInvoke(new Action(form.TestExplicitExit)); ui.Join(3000); } catch(InvalidOperationException cleanupError) { Console.WriteLine(cleanupError.GetType().Name); }
             if(peerPulse!=null) peerPulse.Dispose(); if(peer!=null) peer.Dispose(); if(receiver!=null) receiver.Dispose(); listener.Stop(); Diagnostic.Disabled=false;
         }
     }

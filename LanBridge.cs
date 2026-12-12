@@ -57,7 +57,7 @@ sealed class SecureWire : IDisposable {
         byte[] root=ParseKey(pairing), local=Random(32), peer;
         if(server) { WriteRaw(local); peer=ReadRaw(32); } else { peer=ReadRaw(32); WriteRaw(local); }
         byte[] sn=server?local:peer, cn=server?peer:local;
-        byte[] transcript=Join(Encoding.ASCII.GetBytes(bulk?"LanBridge-v2.7-data":"LanBridge-v2.7-control"),sn,cn);
+        byte[] transcript=Join(Encoding.ASCII.GetBytes(bulk?"LanBridge-v2.8-data":"LanBridge-v2.8-control"),sn,cn);
         if(server) {
             Verify(ReadRaw(32),Mac(root,Join(transcript,new byte[]{1})));
             WriteRaw(Mac(root,Join(transcript,new byte[]{2})));
@@ -96,7 +96,7 @@ sealed class SecureWire : IDisposable {
     }
     public void Start() {
         Task.Run(()=>WriteLoop());
-        Task.Run(()=> { try { while(Volatile.Read(ref closed)==0) { int n=BitConverter.ToInt32(ReadRaw(4),0); if(n<64||n>(bulk?262144:4096)) throw new IOException("无效帧长度。"); byte[] b=Open(encIn,macIn,receiveSequence++,ReadRaw(n)); if(Message!=null) Message(b); } } catch(Exception e) { Fail(e); } });
+        Task.Run(()=> { try { while(Volatile.Read(ref closed)==0) { int n=BitConverter.ToInt32(ReadRaw(4),0); if(n<64||n>(bulk?262144:4096)) throw new IOException("无效帧长度。"); byte[] b=Open(encIn,macIn,receiveSequence++,ReadRaw(n)); if(Message!=null) Message(b); } } catch(Exception e) { if(Volatile.Read(ref closed)==0) Diagnostic.Error(bulk?"wire.data":"wire.input",e); Fail(e); } });
     }
     void WritePacket(byte[] b) { byte[] f=Seal(encOut,macOut,sendSequence++,b); WriteRaw(BitConverter.GetBytes(f.Length)); WriteRaw(f); }
     void DrainUrgent() { byte[] b; while(urgent.TryDequeue(out b)) WritePacket(b); }
@@ -110,14 +110,22 @@ sealed class SecureWire : IDisposable {
                 }
                 if(Volatile.Read(ref closed)!=0) return; DrainUrgent(); WritePacket(b);
             }
-        } catch(Exception e) { Fail(e); }
+        } catch(Exception e) { if(Volatile.Read(ref closed)==0) Diagnostic.Error(bulk?"wire.data":"wire.input",e); Fail(e); }
     }
     public bool Send(byte[] data) {
         if(Volatile.Read(ref closed)!=0) return false;
         if(bulk&&data.Length>0&&(data[0]=='P'||data[0]=='S'||data[0]=='A'||data[0]=='V')) { if(urgent.Count>64) { Fail(new IOException("控制消息拥堵。")); return false; } urgent.Enqueue(data); return true; }
-        try { if(queue.TryAdd(data)) return true; Fail(new IOException("网络拥堵，已释放控制。")); } catch(InvalidOperationException) {} return false;
+        try { if(queue.TryAdd(data)) return true; Fail(new IOException("网络拥堵，已释放控制。")); } catch(InvalidOperationException err) { Diagnostic.Error("wire.enqueue",err); } return false;
     }
-    public void SendBulk(byte[] data,CancellationToken token) { while(Volatile.Read(ref closed)==0) { token.ThrowIfCancellationRequested(); try { if(queue.TryAdd(data,100,token)) return; } catch(InvalidOperationException) { break; } } throw new IOException("文件连接已关闭。"); }
+    public void SendBulk(byte[] data,CancellationToken token) {
+        // Acknowledgements are generated on the reader thread. Never wait for
+        // this direction's potentially paused file queue from that thread.
+        if(bulk&&data.Length==1&&data[0]=='A') {
+            token.ThrowIfCancellationRequested();
+            if(!Send(data)) throw new IOException("文件确认发送失败。");
+            return;
+        }
+        while(Volatile.Read(ref closed)==0) { token.ThrowIfCancellationRequested(); try { if(queue.TryAdd(data,100,token)) return; } catch(InvalidOperationException) { break; } } throw new IOException("文件连接已关闭。"); }
     void Fail(Exception e) { if(Interlocked.Exchange(ref closed,1)!=0) return; finished.Set(); client.Close(); queue.CompleteAdding(); if(Ended!=null) Ended(e.Message); }
     public void Dispose() { Fail(new IOException("连接已停止。")); }
 }
@@ -163,15 +171,19 @@ sealed partial class BridgeForm : Form {
     InputPump receiverPump;
     readonly TransferGovernor governor=new TransferGovernor();
     long probeStamp,probeSentAt;
-    HookWorker hookWorker; StaWorker clipboardWorker;
-    TcpListener listener; TcpClient pending; SecureWire wire;
-    readonly object networkGate=new object();
-    volatile bool running,controller,remote; int generation,direction=1; long cooldown;
+    volatile bool controller,remote;
+    bool running { get { return session.Running; } set { session.Running=value; } }
+    int direction=1; long cooldown;
+    HookWorker hookWorker; ClipboardScheduler clipboard;
+    readonly SessionState session=new SessionState();
+    SecureWire wire { get { return session.Input.Current; } set { session.Input.Current=value; } }
+    SecureWire dataWire { get { return session.Data.Current; } }
+
     Point anchor; int returnY=5000;
     readonly HashSet<int> physicalKeys=new HashSet<int>();
     public BridgeForm(bool background=false,bool testMode=false) {
         this.testMode=testMode;
-        Text="邻屏 2.7 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
+        Text="邻屏 2.8 · 局域网共享"; ClientSize=new Size(1060,780); MinimumSize=new Size(1040,800); FormBorderStyle=FormBorderStyle.Sizable; MaximizeBox=true;
         Font=new Font("Microsoft YaHei UI",10); BackColor=Color.FromArgb(246,248,251); Padding=new Padding(22);
         var title=new Label { Text="邻屏  LanBridge",Font=new Font(Font.FontFamily,20,FontStyle.Bold),Location=new Point(24,18),AutoSize=true }; Controls.Add(title);
         AddLabel("一套鼠标键盘，在两台 Windows 之间移动。",24,61,600);
@@ -191,68 +203,55 @@ sealed partial class BridgeForm : Form {
         heartbeat.Interval=500; heartbeat.Tick+=(s,e)=> { if(!testMode) { RetryConnection(); RetryDataChannel(); } }; heartbeat.Start();
         networkHeartbeat=new System.Threading.Timer(s=> {
             try {
-                SecureWire input=Volatile.Read(ref wire),data=Volatile.Read(ref dataWire); if(input!=null) input.Send(Packet('P')); if(data!=null) data.Send(new byte[]{(byte)'P'});
+                SecureWire input=wire,data=dataWire; if(input!=null) input.Send(Packet('P')); if(data!=null) data.Send(new byte[]{(byte)'P'});
                 if(input!=null) {
                     long now=System.Diagnostics.Stopwatch.GetTimestamp(); long last=Interlocked.Read(ref probeSentAt);
                     if(now-last>System.Diagnostics.Stopwatch.Frequency) { Interlocked.Exchange(ref probeSentAt,now); if(Interlocked.Read(ref probeStamp)==0||now-Interlocked.Read(ref probeStamp)>System.Diagnostics.Stopwatch.Frequency*3) { Interlocked.Exchange(ref probeStamp,now); byte[] ping=new byte[9]; ping[0]=(byte)'T'; Buffer.BlockCopy(BitConverter.GetBytes(now),0,ping,1,8); input.Send(ping); } }
                 }
-                InputPump pump=Volatile.Read(ref receiverPump); if(pump!=null&&pump.ClaimStall()) { Diagnostic.Write("receiver input worker stalled"); UI(()=> { if(receiverPump==pump) StopSession("接收输入线程无响应，已暂停连接；请退出并重新启动被控端。",false); }); }
+                InputPump pump=Volatile.Read(ref receiverPump); if(pump!=null&&pump.ClaimStall()) { Diagnostic.Write("receiver input worker stalled"); UI(()=> { if(receiverPump==pump) StopSession(automatic.Checked?"输入超时，释放按键后将自动重连。若持续无响应，请重启邻屏。":"输入超时，释放按键后可手动连接。若持续无响应，请重启邻屏。",true); }); }
             } catch(Exception e) { Diagnostic.Write("heartbeat-error "+e.GetType().Name); }
         },null,500,500);
         InitializeFeatures(background); BuildAppearance(); RefreshRole();
-        if(!testMode) clipboardWorker=new StaWorker("LanBridge clipboard",tick:PollClipboard,failed:e=>ReportClipboard("剪贴板处理失败："+e.Message));
+        if(!testMode) clipboard=new ClipboardScheduler(()=>sharing,()=>transfer,RunTransfer,message=>UI(()=>transferStatus.Text=message));
     }
     void AddLabel(string text,int x,int y,int width) { Controls.Add(new Label { Text=text,Location=new Point(x,y),Size=new Size(width,26) }); }
     void Place(Control c,int x,int y,int w) { c.Location=new Point(x,y); c.Size=new Size(w,31); Controls.Add(c); }
     void RefreshRole() { bool main=role.SelectedIndex==0; target.Enabled=main; side.Enabled=main; addresses.Enabled=!main; status.Text=main?"先在另一台电脑启动接收端，再填 IP 和相同口令。":"生成口令，点击开始监听，再把 IP 和口令填入主控端。"; start.Text=main?"开始连接":"开始监听"; ApplySharingDisplay(); }
-    void UI(Action a) { try { if(!IsDisposed&&IsHandleCreated) BeginInvoke(a); } catch(InvalidOperationException) {} }
+    void UI(Action a) { try { if(!IsDisposed&&IsHandleCreated) BeginInvoke(a); } catch(InvalidOperationException err) { Diagnostic.Error("ui.dispatch",err); } }
     static byte[] Packet(char op,params int[] values) { using(var m=new MemoryStream()) using(var w=new BinaryWriter(m)) { w.Write((byte)op); foreach(int v in values) w.Write(v); return m.ToArray(); } }
     static int V(byte[] b,int index) { return BitConverter.ToInt32(b,1+index*4); }
-    void Send(char op,params int[] values) { if(wire!=null) wire.Send(Packet(op,values)); }
+    void Send(char op,params int[] values) { var channel=wire; if(channel!=null) channel.Send(Packet(op,values)); }
     void StartSession() {
+        if(!session.CanStart) { status.Text="等待上次输入线程释放按键，暂不能连接。"; return; }
         if(previewMode) { status.Text="这是界面预览。正式使用请直接运行 LanBridge.exe。"; return; }
         try { SecureWire.ParseKey(secret.Text); } catch(Exception e) { status.Text=e.Message; return; }
         controller=role.SelectedIndex==0; direction=side.SelectedIndex==0?1:-1;
         IPAddress ip;
         if(!IPAddress.TryParse(controller?target.Text.Trim():addresses.Text,out ip) || ip.AddressFamily!=AddressFamily.InterNetwork) { status.Text="请输入有效的 IPv4 地址。"; return; }
-        try { SaveOptions(); } catch(Exception e) { status.Text="配置保存失败："+e.Message; return; }
-        retryAt=0; int epoch; lock(networkGate) { running=true; epoch=++generation; } string key=secret.Text.Trim(); bool isController=controller;
-        governor.Reset(); Interlocked.Exchange(ref probeStamp,0); dataConnectedOnce=false;
+        try { SaveOptions(); } catch(Exception e) { Diagnostic.Error("session.save",e); status.Text="配置保存失败："+e.Message; return; }
+        session.Begin(); string key=secret.Text.Trim(); bool isController=controller;
+        governor.Reset(); Interlocked.Exchange(ref probeStamp,0);
         role.Enabled=side.Enabled=target.Enabled=addresses.Enabled=secret.Enabled=generate.Enabled=start.Enabled=false; stop.Enabled=true;
         status.Text=controller?"正在连接接收端…":"正在监听 "+ip+":24872，等待主控端…";
         try {
             InstallHooks();
-            if(!controller) { listener=new TcpListener(ip,24872); listener.Start(1); }
-            TcpListener currentListener=listener;
-            Task.Run(()=> {
-                TcpClient tcp=null; SecureWire session=null;
-                try {
-                    if(isController) { tcp=new TcpClient(AddressFamily.InterNetwork); RegisterPending(tcp,epoch,false); var task=tcp.ConnectAsync(ip,24872); if(!task.Wait(5000)) throw new IOException("连接超时，请检查接收端 IP、监听状态和防火墙。"); }
-                    else tcp=currentListener.AcceptTcpClient();
-                    RegisterPending(tcp,epoch,false); session=new SecureWire(tcp,key,!isController);
-                    SecureWire ready=session;
-                    UI(()=> {
-                        if(epoch!=generation||!running) { ready.Dispose(); return; }
-                        wire=ready; pending=null; if(listener!=null) { listener.Stop(); listener=null; }
-                        if(!isController) PrepareReceiver(ready);
-                        ready.Message=b=>DispatchInput(ready,b,isController);
-                        ready.Ended=message=>UI(()=> { if(wire==ready) StopSession("连接断开："+message,true); });
-                        ready.Start(); status.Text=controller?"已连接。把鼠标移到屏幕"+(direction==1?"右":"左")+"边缘，即可控制另一台。":"已配对，等待主控端移入鼠标。";
-                        cooldown=Environment.TickCount; StartDataChannel(ip,ready.Binding,epoch,isController);
-                    });
-                } catch(Exception e) { if(session!=null) session.Dispose(); else if(tcp!=null) tcp.Close(); UI(()=> { if(epoch==generation) StopSession("连接失败："+e.GetBaseException().Message,true); }); }
-            });
-        } catch(Exception e) { StopSession("启动失败："+e.Message,true); }
+            session.Input.Open(ip,key,isController,UI,ready=> {
+                if(!isController) PrepareReceiver(ready);
+                ready.Message=b=>DispatchInput(ready,b,isController);
+                ready.Start(); status.Text=controller?"已连接。把鼠标移到屏幕"+(direction==1?"右":"左")+"边缘，即可控制另一台。":"已配对，等待主控端移入鼠标。";
+                cooldown=Environment.TickCount; StartDataChannel(ip,ready.Binding,isController);
+            },reason=>StopSession("输入连接失败："+reason,true));
+        } catch(Exception e) { Diagnostic.Error("session.start",e); StopSession("启动失败："+e.Message,true); }
     }
     void InstallHooks() { hookWorker=new HookWorker(controller,KeyHook,MouseHook,()=>physicalKeys.Clear()); }
     void StopSession(string message,bool retry=false) {
-        Diagnostic.Write("stop role="+(controller?"controller":"receiver")+" reason="+message);
-        lock(networkGate) { running=false; ++generation; if(pending!=null) { pending.Close(); pending=null; } }
-        StopDataChannel(); retryAt=retry&&automatic.Checked?DateTime.UtcNow.Ticks+TimeSpan.FromSeconds(5).Ticks:0;
+        Diagnostic.Write("stop role="+(controller?"controller":"receiver")+" retry="+retry);
+        session.End(receiverPump,retry&&automatic.Checked);
+        StopDataChannel();
         if(remote) { Send('L'); ReturnLocal(); } HookWorker hooks=hookWorker; hookWorker=null; if(hooks!=null) hooks.Dispose(); remote=false;
         InputPump input=Interlocked.Exchange(ref receiverPump,null); if(input!=null) input.Dispose();
-        SecureWire old=wire; wire=null; if(old!=null) old.Dispose();
-        if(listener!=null) { listener.Stop(); listener=null; } if(pending!=null) { pending.Close(); pending=null; }
+        session.Input.Dispose();
+
         role.Enabled=secret.Enabled=generate.Enabled=start.Enabled=true; stop.Enabled=false; RefreshRole(); status.Text=message;
     }
     void ReturnLocal() {
@@ -309,7 +308,7 @@ sealed partial class BridgeForm : Form {
         receiverPump=new InputPump(engine.Process,engine.Release,error=>UI(()=> { if(wire==channel) StopSession("接收输入失败："+error.Message,true); }),channel);
     }
     void DispatchInput(SecureWire channel,byte[] b,bool main) {
-        if(!Object.ReferenceEquals(Volatile.Read(ref wire),channel)) return;
+        if(!Object.ReferenceEquals(wire,channel)) return;
         if(b.Length==9&&(b[0]=='T'||b[0]=='U')) {
             if(b[0]=='T') { byte[] pong=(byte[])b.Clone(); pong[0]=(byte)'U'; channel.Send(pong); }
             else { long stamp=BitConverter.ToInt64(b,1); if(stamp==Interlocked.Read(ref probeStamp)&&stamp!=0) { governor.Latency((System.Diagnostics.Stopwatch.GetTimestamp()-stamp)*1000.0/System.Diagnostics.Stopwatch.Frequency); Interlocked.CompareExchange(ref probeStamp,0,stamp); } }
@@ -317,7 +316,7 @@ sealed partial class BridgeForm : Form {
         }
         if(b.Length==1&&b[0]=='P') return;
         if(b.Length>0&&(b[0]=='M'||b[0]=='B'||b[0]=='K')) governor.Activity();
-        if(main) { HookWorker hooks=hookWorker; if(hooks!=null) hooks.Post(()=> { if(wire==channel) { try { Receive(b); } catch(Exception e) { UI(()=>StopSession(e.Message,true)); } } }); return; }
+        if(main) { HookWorker hooks=hookWorker; if(hooks!=null) hooks.Post(()=> { if(wire==channel) { try { Receive(b); } catch(Exception e) { UI(()=> { if(wire==channel) StopSession(e.Message,true); }); } } }); return; }
         InputPump input=Volatile.Read(ref receiverPump);
         if(input!=null&&!Object.ReferenceEquals(input.Owner,channel)) return;
         if(input==null||!input.Post(b)) throw new IOException("输入线程已停止或队列拥堵。");

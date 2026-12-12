@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square" alt="Windows 10 / 11">
   <img src="https://img.shields.io/badge/Platform-x64-506078?style=flat-square" alt="x64">
   <img src="https://img.shields.io/badge/C%23-.NET%20Framework%204.8-512BD4?style=flat-square" alt="C# · .NET Framework 4.8">
-  <img src="https://img.shields.io/badge/Version-2.7-087ACB?style=flat-square" alt="Version 2.7">
+  <img src="https://img.shields.io/badge/Version-2.8-087ACB?style=flat-square" alt="Version 2.8">
 </p>
 
 <p align="center">
@@ -15,6 +15,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/lyq11/LanBridge/releases/download/v2.8/LanBridge-v2.8-win-x64.zip"><b>下载 Windows x64 便携版</b></a> ·
+  <a href="https://github.com/lyq11/LanBridge/releases/tag/v2.8">发行说明与校验值</a><br><br>
   <a href="#快速开始">快速开始</a> ·
   <a href="#界面一览">界面一览</a> ·
   <a href="#构建与运行">构建运行</a> ·
@@ -72,8 +74,8 @@
 ### 先准备好
 
 - 两台 **Windows 10 / 11 x64** 电脑，在可以互相访问的局域网中。
-- 两台使用相同的 **v2.7**；本版新增协议消息，不能与旧版混连。
-- 使用 **.NET Framework 4.8**。如果拿到的是源码，先按下方步骤构建；本仓库不直接跟踪 EXE 构建产物。
+- 两台都升级到 **v2.8**，防止旧端在连接时自动发送已有剪贴板。连接就绪后再复制需要共享的内容。
+- 使用 **.NET Framework 4.8**。下载上方便携版，完整解压后运行 `LanBridge.exe`。如需自行编译，请看下方构建步骤。
 - 先关闭两台电脑上的其他键鼠共享工具，避免同时处理输入。
 
 ### ① 另一台电脑：开始监听
@@ -157,7 +159,9 @@ cd LanBridge
 | :--- | :--- |
 | [LanBridge.cs](LanBridge.cs) | 程序入口、输入连接、鼠标键盘与生命周期 |
 | [Appearance.cs](Appearance.cs) / [FluentDropdown.cs](FluentDropdown.cs) | 设置界面、自绘按钮与下拉菜单 |
-| [Features.cs](Features.cs) | 剪贴板、文件通道、托盘与配置 |
+| [ConnectionSlot.cs](ConnectionSlot.cs) / [SessionState.cs](SessionState.cs) | 通道建立与取消、重连和输入恢复 |
+| [ClipboardScheduler.cs](ClipboardScheduler.cs) | 剪贴板变化检测、跨线程收发与重试 |
+| [Features.cs](Features.cs) | 共享设置、托盘与配置 |
 | [StaWorker.cs](StaWorker.cs) / [ReceiverInput.cs](ReceiverInput.cs) | 输入钩子、剪贴板和接收端输入线程 |
 | [Transfer.cs](Transfer.cs) / [TransferGovernor.cs](TransferGovernor.cs) | 分块传输、完整性校验与自适应限速 |
 | [SharingPolicy.cs](SharingPolicy.cs) | 主控端统一共享策略 |

@@ -21,7 +21,29 @@ static class ReceiverThreadTests {
     }
     static byte[] Packet(char op,params int[] values) { using(var m=new MemoryStream()) using(var w=new BinaryWriter(m)) { w.Write((byte)op); foreach(int v in values) w.Write(v); return m.ToArray(); } }
     static void Check(bool value,string name) { if(!value) throw new Exception("FAIL: "+name); Console.WriteLine("PASS: "+name); }
-    public static void Run() { TestQueue(); TestOwnWindow(); }
+    public static void Run() { TestQueue(); TestRecovery(); TestOwnWindow(); }
+    static void TestRecovery() {
+        long now=0;
+        var session=new SessionState(()=>now);
+        var blocked=new ManualResetEventSlim();
+        var release=new ManualResetEventSlim();
+        bool cleaned=false;
+        session.Begin();
+        using(var pump=new InputPump(b=> { blocked.Set(); release.Wait(3000); },()=>cleaned=true,e=>{})) {
+            pump.Post(new byte[]{1});
+            Check(blocked.Wait(1000),"receiver enters stalled call");
+            session.End(pump,true);
+            pump.Dispose();
+            now=6*System.Diagnostics.Stopwatch.Frequency;
+            Check(!session.CanStart&&!session.TakeInputRetry(),"no overlapping receiver while old input is blocked");
+            release.Set();
+            Check(pump.Join(1000)&&cleaned&&session.TakeInputRetry()&&!session.TakeInputRetry(),
+                "retry once after old input releases its keys");
+            session.Begin(); session.End(null,false);
+            now*=2;
+            Check(!session.TakeInputRetry(),"manual stop disables recovery");
+        }
+    }
     static void TestQueue() {
         var started=new ManualResetEventSlim(); var unblock=new ManualResetEventSlim(); var done=new ManualResetEventSlim();
         var seen=new ConcurrentQueue<byte[]>(); Exception failure=null;
@@ -62,7 +84,7 @@ static class ReceiverThreadTests {
             Check(hidden.Wait(1000),"close remains responsive while native input is blocked"); sink.Unblock.Set();
             form.BeginInvoke(new Action(form.TestExplicitExit)); Check(ui.Join(3000),"receiver exits cleanly after input-thread test"); if(failure!=null) throw failure;
         } finally {
-            sink.Unblock.Set(); if(form!=null&&ui!=null&&ui.IsAlive) try { form.BeginInvoke(new Action(form.TestExplicitExit)); ui.Join(2000); } catch {}
+            sink.Unblock.Set(); if(form!=null&&ui!=null&&ui.IsAlive) try { form.BeginInvoke(new Action(form.TestExplicitExit)); ui.Join(2000); } catch(InvalidOperationException cleanupError) { Console.WriteLine(cleanupError.GetType().Name); }
             if(pulse!=null) pulse.Dispose(); if(peer!=null) peer.Dispose(); if(receiver!=null) receiver.Dispose(); listener.Stop(); Diagnostic.Disabled=false;
         }
     }

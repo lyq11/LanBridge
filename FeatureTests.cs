@@ -14,8 +14,61 @@ static class FeatureTests {
     static byte[] Message(char op,Action<BinaryWriter> body=null) { using(var m=new MemoryStream()) using(var w=new BinaryWriter(m)) { w.Write((byte)op); if(body!=null) body(w); return m.ToArray(); } }
     public static void Run() {
         string root=Path.Combine(Path.GetTempPath(),"LanBridgeTest-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
-        try { TestPaths(root); TestTransfer(root); TestAbort(root); TestProtection(); TestBulkNetwork(); TestPng(); GovernorTests.Run(); WorkerTests.Run(); SharingTests.Run(); LifecycleTests.Run(); ReceiverThreadTests.Run(); }
+        try { TestPaths(root); TestTransfer(root); TestAbort(root); TestRevoke(root); TestSlots(); TestProtection(); TestBulkNetwork(); TestPng(); GovernorTests.Run(); WorkerTests.Run(); SharingTests.Run(); LifecycleTests.Run(); ReceiverThreadTests.Run(); }
         finally { string full=Path.GetFullPath(root); if(full.StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(full).StartsWith("LanBridgeTest-")) Directory.Delete(full,true); }
+    }
+    static void TestSlots() {
+        var callbacks=new System.Collections.Concurrent.BlockingCollection<Action>();
+        string key=SecureWire.NewKey();
+        int connected=0;
+        Action<SecureWire> onReady=w=> { connected++; w.Start(); };
+        Action<string> fail=reason=> { throw new Exception(reason); };
+        using(var server=new ConnectionSlot(false,0)) {
+            server.Open(IPAddress.Loopback,key,false,callbacks.Add,onReady,fail);
+            server.Dispose();
+            server.Open(IPAddress.Loopback,key,false,callbacks.Add,onReady,fail);
+            using(var client=new ConnectionSlot(false,server.ListeningPort)) {
+                client.Open(IPAddress.Loopback,key,true,callbacks.Add,onReady,fail);
+                for(int i=0;i<4&&connected<2;i++) {
+                    Action callback;
+                    if(!callbacks.TryTake(out callback,3000)) throw new TimeoutException("slot handoff");
+                    callback();
+                }
+                Check(connected==2&&client.Current.Binding==server.Current.Binding,
+                    "cancelled listener cannot replace a fresh authenticated connection");
+                using(var got=new ManualResetEventSlim()) {
+                    server.Current.Message=b=>got.Set();
+                    client.Current.Send(new byte[]{(byte)'P'});
+                    Check(got.Wait(2000),"connection slot hands off a live socket");
+                }
+            }
+        }
+    }
+    static void TestRevoke(string root) {
+        var policy=new SharingPolicy();
+        string inbox=Path.Combine(root,"revoked");
+        bool published=false,ack=false;
+        using(var pipe=new TransferPipe(inbox,(b,t)=>ack=true,(k,v)=>published=true,s=>{},policy)) {
+            bool denied=false;
+            try { pipe.Receive(Message('Q',w=>w.Write((byte)3))); } catch(IOException) { denied=true; }
+            Check(denied&&!Directory.Exists(inbox),"no file staging before sharing policy");
+            policy.Publish(true,true);
+            pipe.Receive(Message('Q',w=>w.Write((byte)3)));
+            pipe.Receive(Message('I',w=>w.Write("folder")));
+            policy.Publish(true,false);
+            denied=false;
+            try { pipe.Receive(Message('F')); } catch(IOException) { denied=true; }
+            Check(denied&&!published&&!ack,"revoking files prevents publication and acknowledgement");
+            denied=false;
+            try { pipe.SendFiles(new[]{inbox}); } catch(IOException) { denied=true; }
+            Check(denied,"revoked sender rejects new transfers");
+        }
+        Check(!Directory.EnumerateFileSystemEntries(inbox).Any(),"revocation removes staging directory");
+        var cursor=new ClipboardCursor();
+        cursor.Reset(43);
+        Check(!cursor.Changed(43)&&cursor.Changed(44),"pairing ignores pre-existing clipboard");
+        cursor.Reset(44);
+        Check(!cursor.Changed(44),"reconnect does not replay clipboard");
     }
     static void TestPaths(string root) {
         foreach(string path in new[]{"../escape","/absolute","C:\\outside","file:stream","folder/../../escape","NUL.txt","COM1","trailing. ","x//y"}) {
@@ -69,8 +122,8 @@ static class FeatureTests {
         } finally { if(client!=null) client.Dispose(); if(server!=null) server.Dispose(); listener.Stop(); }
     }
     static void TestPng() {
-        bool rejected=false; try { BridgeForm.ValidatePng(new byte[40]); } catch(IOException) { rejected=true; } Check(rejected,"reject malformed clipboard image");
-        using(var bitmap=new System.Drawing.Bitmap(2,2)) using(var m=new MemoryStream()) { bitmap.Save(m,System.Drawing.Imaging.ImageFormat.Png); BridgeForm.ValidatePng(m.ToArray()); Check(true,"accept PNG clipboard image"); }
+        bool rejected=false; try { ClipboardScheduler.ValidatePng(new byte[40]); } catch(IOException) { rejected=true; } Check(rejected,"reject malformed clipboard image");
+        using(var bitmap=new System.Drawing.Bitmap(2,2)) using(var m=new MemoryStream()) { bitmap.Save(m,System.Drawing.Imaging.ImageFormat.Png); ClipboardScheduler.ValidatePng(m.ToArray()); Check(true,"accept PNG clipboard image"); }
     }
 }
 }

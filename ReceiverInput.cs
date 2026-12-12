@@ -38,13 +38,13 @@ sealed class InputPump : IDisposable {
             while(true) {
                 byte[] packet=null;
                 lock(gate) { if(closed) break; if(queue.First!=null) { packet=queue.First.Value; queue.RemoveFirst(); } }
-                if(packet==null) signal.WaitOne(); else { Interlocked.Exchange(ref busySince,DateTime.UtcNow.Ticks); try { consume(packet); } finally { Interlocked.Exchange(ref busySince,0); } }
+                if(packet==null) signal.WaitOne(); else { Interlocked.Exchange(ref busySince,System.Diagnostics.Stopwatch.GetTimestamp()); try { consume(packet); } finally { Interlocked.Exchange(ref busySince,0); } }
             }
-        } catch(Exception e) { lock(gate) { closed=true; queue.Clear(); } failed(e); }
-        finally { try { cleanup(); } catch {} signal.Dispose(); }
+        } catch(Exception e) { Diagnostic.Error("input.process",e); lock(gate) { closed=true; queue.Clear(); } failed(e); }
+        finally { try { cleanup(); } catch(Exception err) { Diagnostic.Error("input.cleanup",err); } signal.Dispose(); }
     }
     public void Dispose() { lock(gate) { if(closed) return; closed=true; queue.Clear(); signal.Set(); } }
-    public bool ClaimStall() { long since=Interlocked.Read(ref busySince); return since!=0&&DateTime.UtcNow.Ticks-since>TimeSpan.FromSeconds(3).Ticks&&Interlocked.Exchange(ref stallReported,1)==0; }
+    public bool ClaimStall() { long since=Interlocked.Read(ref busySince); return since!=0&&System.Diagnostics.Stopwatch.GetTimestamp()-since>3*System.Diagnostics.Stopwatch.Frequency&&Interlocked.Exchange(ref stallReported,1)==0; }
     internal int PendingCount { get { lock(gate) return queue.Count; } }
     internal bool Join(int milliseconds) { return thread.Join(milliseconds); }
 }
@@ -105,8 +105,8 @@ sealed class ReceiverInput {
     }
     public void Release() {
         active=false;
-        foreach(var key in keys.ToArray()) try { sink.Keyboard(key.Key,0,key.Value,true); } catch {} keys.Clear();
-        foreach(int b in buttons.ToArray()) try { sink.Mouse(b==1?4u:b==2?16u:b==3?64u:256u,b>=4?(uint)(b-3):0); } catch {} buttons.Clear();
+        foreach(var key in keys.ToArray()) try { sink.Keyboard(key.Key,0,key.Value,true); } catch(Exception err) { Diagnostic.Error("keyboard.release",err); } keys.Clear();
+        foreach(int b in buttons.ToArray()) try { sink.Mouse(b==1?4u:b==2?16u:b==3?64u:256u,b>=4?(uint)(b-3):0); } catch(Exception err) { Diagnostic.Error("mouse.release",err); } buttons.Clear();
     }
 }
 }

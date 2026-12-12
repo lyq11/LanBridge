@@ -9,6 +9,7 @@ sealed class SharingPolicy {
     public bool Ready { get { return (Volatile.Read(ref state)&4)!=0; } }
     public bool Clipboard { get { return (Volatile.Read(ref state)&5)==5; } }
     public bool Files { get { return (Volatile.Read(ref state)&6)==6; } }
+    public bool Allows(byte kind) { return kind==3?Files:(kind==1||kind==2)&&Clipboard; }
     public void Reset() { Interlocked.Exchange(ref state,0); }
     public byte[] Publish(bool clipboard,bool files) { int value=(clipboard?1:0)|(files?2:0); Interlocked.Exchange(ref state,value|4); return new byte[]{(byte)'S',(byte)value}; }
     public void Accept(byte[] packet,bool localIsController) {

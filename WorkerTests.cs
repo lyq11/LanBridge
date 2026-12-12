@@ -27,7 +27,7 @@ static class WorkerTests {
                             try { Marshal.Copy(pixels,0,data.Scan0,pixels.Length); } finally { image.UnlockBits(data); }
                             using(var stream=new MemoryStream()) { image.Save(stream,ImageFormat.Png); png=stream.ToArray(); }
                         }
-                        BridgeForm.ValidatePng(png);
+                        ClipboardScheduler.ValidatePng(png);
                         using(var stream=new MemoryStream(png)) using(var decoded=Image.FromStream(stream)) if(decoded.Width!=800||decoded.Height!=800) throw new Exception("image decode mismatch");
                     } finally { encoded.Set(); }
                 });

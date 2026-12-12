@@ -131,7 +131,7 @@ sealed partial class BridgeForm {
         var sideFoot=new Panel { Dock=DockStyle.Bottom,Height=113,BackColor=sidebar.BackColor }; sidebar.Controls.Add(sideFoot);
         TextLabel(sideFoot,Environment.MachineName,24,15,175,25,9.5f,true).AutoEllipsis=true;
         sidebarState=TextLabel(sideFoot,"● 未连接",24,43,178,23,9,false); sidebarState.ForeColor=Fluent.Muted;
-        TextLabel(sideFoot,"版本 2.7  ·  Windows",24,77,184,23,8.5f,false).ForeColor=Fluent.Muted;
+        TextLabel(sideFoot,"版本 2.8  ·  Windows",24,77,184,23,8.5f,false).ForeColor=Fluent.Muted;
         BuildConnectionPage(appearancePages[0]); BuildSharingPage(appearancePages[1]); BuildGeneralPage(appearancePages[2]);
         status.TextChanged+=(s,e)=>UpdateConnectionAppearance(); role.SelectedIndexChanged+=(s,e)=>UpdateConnectionAppearance(); side.SelectedIndexChanged+=(s,e)=> { devices.Reverse=side.SelectedIndex==1; devices.Invalidate(); };
         SelectPage(0); UpdateConnectionAppearance(); ResumeLayout(true);
@@ -191,7 +191,7 @@ sealed partial class BridgeForm {
         TextLabel(service,"登录后启动邻屏，并在程序异常退出后重新启动。",24,58,650,26,9.5f,false).ForeColor=Fluent.Muted;
         ReparentButton(install,service,"安装 / 更新服务…",24,112,178); ReparentButton(uninstall,service,"卸载服务…",214,112,139);
         TextLabel(service,"需要管理员权限",374,119,300,24,9,false).ForeColor=Fluent.Muted;
-        var about=Card(canvas,510,100); TextLabel(about,"邻屏  2.7",24,18,500,28,12,true); TextLabel(about,"局域网直连  ·  无需账号  ·  Windows 鼠标键盘共享",24,55,660,25,9,false).ForeColor=Fluent.Muted;
+        var about=Card(canvas,510,100); TextLabel(about,"邻屏  2.8",24,18,500,28,12,true); TextLabel(about,"局域网直连  ·  无需账号  ·  Windows 鼠标键盘共享",24,55,660,25,9,false).ForeColor=Fluent.Muted;
     }
     void SelectPage(int index) {
         if(appearancePages==null) return;
@@ -206,7 +206,7 @@ sealed partial class BridgeForm {
         sidebarState.Text=connected?"● 已连接":running?"● 连接中":"● 未连接"; sidebarState.ForeColor=connected?Color.FromArgb(24,111,61):Fluent.Muted;
     }
     internal void EnablePreview() {
-        Text="邻屏 2.7 · 界面预览"; start.Enabled=stop.Enabled=save.Enabled=startup.Enabled=install.Enabled=uninstall.Enabled=false;
+        Text="邻屏 2.8 · 界面预览"; start.Enabled=stop.Enabled=save.Enabled=startup.Enabled=install.Enabled=uninstall.Enabled=false;
         previewMode=true; start.Enabled=true;
         target.Text="192.168.1.20"; automatic.Checked=true; status.Text="先在另一台电脑启动接收端，再填写 IP 和配对口令。";
     }
